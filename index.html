@@ -1,0 +1,708 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// -----------------------------
+// AlmoxarifadoApp (React + Tailwind)
+// - Cadastros: Produtos, Máquinas, Funcionários
+// - Movimentações: entrada/saída com vínculo a produto, funcionário, máquina e atividade
+// - Persistência: localStorage (sem backend)
+// - Extras: busca/filtragem, alertas de estoque mínimo, import/export JSON
+// -----------------------------
+
+const STORAGE_KEYS = {
+  produtos: "almox_produtos_v1",
+  maquinas: "almox_maquinas_v1",
+  funcionarios: "almox_funcionarios_v1",
+  movimentacoes: "almox_movimentacoes_v1",
+};
+
+function loadLS(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    console.warn("Falha ao ler LS:", key, e);
+    return fallback;
+  }
+}
+
+function saveLS(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {
+    console.warn("Falha ao salvar LS:", key, e);
+  }
+}
+
+function uid(prefix = "id") {
+  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+}
+
+function classNames(...arr) {
+  return arr.filter(Boolean).join(" ");
+}
+
+// Badges & basic UI helpers
+const Badge = ({ children, tone = "slate" }) => (
+  <span
+    className={classNames(
+      "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium",
+      tone === "red" && "bg-red-100 text-red-800",
+      tone === "yellow" && "bg-yellow-100 text-yellow-800",
+      tone === "green" && "bg-green-100 text-green-800",
+      tone === "blue" && "bg-blue-100 text-blue-800",
+      tone === "slate" && "bg-slate-100 text-slate-800"
+    )}
+  >
+    {children}
+  </span>
+);
+
+const Card = ({ title, actions, children }) => (
+  <div className="bg-white rounded-2xl shadow-sm border border-slate-200">
+    <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+      <h3 className="text-lg font-semibold text-slate-800">{title}</h3>
+      <div className="flex items-center gap-2">{actions}</div>
+    </div>
+    <div className="p-4">{children}</div>
+  </div>
+);
+
+const Input = ({ label, className, ...props }) => (
+  <label className="flex flex-col gap-1 text-sm">
+    <span className="text-slate-600">{label}</span>
+    <input
+      className={classNames(
+        "rounded-xl border border-slate-300 px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500",
+        className
+      )}
+      {...props}
+    />
+  </label>
+);
+
+const Select = ({ label, className, children, ...props }) => (
+  <label className="flex flex-col gap-1 text-sm">
+    <span className="text-slate-600">{label}</span>
+    <select
+      className={classNames(
+        "rounded-xl border border-slate-300 px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500 bg-white",
+        className
+      )}
+      {...props}
+    >
+      {children}
+    </select>
+  </label>
+);
+
+const Button = ({ variant = "primary", className, ...props }) => (
+  <button
+    className={classNames(
+      "rounded-xl px-3 py-2 text-sm font-medium transition shadow-sm",
+      variant === "primary" && "bg-blue-600 text-white hover:bg-blue-700",
+      variant === "secondary" && "bg-slate-100 text-slate-800 hover:bg-slate-200",
+      variant === "danger" && "bg-red-600 text-white hover:bg-red-700",
+      variant === "ghost" && "bg-transparent text-slate-700 hover:bg-slate-100",
+      className
+    )}
+    {...props}
+  />
+);
+
+const Empty = ({ title = "Nada aqui", subtitle = "Cadastre seu primeiro item." }) => (
+  <div className="text-center py-10 text-slate-500">
+    <div className="text-lg font-medium">{title}</div>
+    <div className="text-sm">{subtitle}</div>
+  </div>
+);
+
+function Tabs({ tabs, current, onChange }) {
+  return (
+    <div className="flex gap-1 bg-slate-100 p-1 rounded-2xl w-full">
+      {tabs.map((t) => (
+        <button
+          key={t}
+          onClick={() => onChange(t)}
+          className={classNames(
+            "flex-1 rounded-xl px-4 py-2 text-sm font-medium",
+            current === t ? "bg-white shadow text-slate-900" : "text-slate-600 hover:text-slate-900"
+          )}
+        >
+          {t}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export default function AlmoxarifadoApp() {
+  const [tab, setTab] = useState("Movimentações");
+
+  const [produtos, setProdutos] = useState(() => loadLS(STORAGE_KEYS.produtos, []));
+  const [maquinas, setMaquinas] = useState(() => loadLS(STORAGE_KEYS.maquinas, []));
+  const [funcionarios, setFuncionarios] = useState(() => loadLS(STORAGE_KEYS.funcionarios, []));
+  const [movimentacoes, setMovimentacoes] = useState(() => loadLS(STORAGE_KEYS.movimentacoes, []));
+
+  useEffect(() => saveLS(STORAGE_KEYS.produtos, produtos), [produtos]);
+  useEffect(() => saveLS(STORAGE_KEYS.maquinas, maquinas), [maquinas]);
+  useEffect(() => saveLS(STORAGE_KEYS.funcionarios, funcionarios), [funcionarios]);
+  useEffect(() => saveLS(STORAGE_KEYS.movimentacoes, movimentacoes), [movimentacoes]);
+
+  // Estoque atual calculado
+  const estoquePorProduto = useMemo(() => {
+    const map = {};
+    for (const p of produtos) map[p.id] = Number(p.qtdInicial || 0);
+    for (const m of movimentacoes) {
+      if (!map.hasOwnProperty(m.produtoId)) map[m.produtoId] = 0;
+      const q = Number(m.quantidade || 0);
+      if (m.tipo === "entrada") map[m.produtoId] += q;
+      if (m.tipo === "saida") map[m.produtoId] -= q;
+    }
+    return map;
+  }, [produtos, movimentacoes]);
+
+  // ----------------------------- CRUD Forms -----------------------------
+  function ProdutoForm({ onAdd }) {
+    const [form, setForm] = useState({
+      sku: "",
+      nome: "",
+      unidade: "un",
+      qtdInicial: "0",
+      estoqueMinimo: "0",
+      corredor: "",
+      prateleira: "",
+      nivel: "",
+      obs: "",
+    });
+
+    const submit = (e) => {
+      e.preventDefault();
+      if (!form.nome.trim()) return alert("Informe o nome do produto");
+      const novo = { id: uid("prod"), ...form };
+      onAdd(novo);
+      setForm({ ...form, sku: "", nome: "", qtdInicial: "0", estoqueMinimo: "0", obs: "" });
+    };
+
+    return (
+      <form onSubmit={submit} className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Input label="Código / SKU" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} />
+        <Input label="Nome do produto" value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} />
+        <Select label="Unidade" value={form.unidade} onChange={(e) => setForm({ ...form, unidade: e.target.value })}>
+          <option value="un">un</option>
+          <option value="kg">kg</option>
+          <option value="m">m</option>
+          <option value="cx">cx</option>
+        </Select>
+        <Input label="Qtd. inicial" type="number" min={0} value={form.qtdInicial}
+               onChange={(e) => setForm({ ...form, qtdInicial: e.target.value })} />
+        <Input label="Estoque mínimo" type="number" min={0} value={form.estoqueMinimo}
+               onChange={(e) => setForm({ ...form, estoqueMinimo: e.target.value })} />
+        <Input label="Corredor" value={form.corredor} onChange={(e) => setForm({ ...form, corredor: e.target.value })} />
+        <Input label="Prateleira" value={form.prateleira} onChange={(e) => setForm({ ...form, prateleira: e.target.value })} />
+        <Input label="Nível" value={form.nivel} onChange={(e) => setForm({ ...form, nivel: e.target.value })} />
+        <div className="col-span-2 md:col-span-4">
+          <Input label="Observações" value={form.obs} onChange={(e) => setForm({ ...form, obs: e.target.value })} />
+        </div>
+        <div className="col-span-2 md:col-span-4 flex justify-end">
+          <Button type="submit">Adicionar produto</Button>
+        </div>
+      </form>
+    );
+  }
+
+  function MaquinaForm({ onAdd }) {
+    const [form, setForm] = useState({ codigo: "", nome: "", setor: "", obs: "" });
+    const submit = (e) => {
+      e.preventDefault();
+      if (!form.nome.trim()) return alert("Informe o nome da máquina");
+      onAdd({ id: uid("maq"), ...form });
+      setForm({ codigo: "", nome: "", setor: "", obs: "" });
+    };
+    return (
+      <form onSubmit={submit} className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Input label="Código" value={form.codigo} onChange={(e) => setForm({ ...form, codigo: e.target.value })} />
+        <Input label="Nome" value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} />
+        <Input label="Setor" value={form.setor} onChange={(e) => setForm({ ...form, setor: e.target.value })} />
+        <Input label="Observações" value={form.obs} onChange={(e) => setForm({ ...form, obs: e.target.value })} />
+        <div className="col-span-2 md:col-span-4 flex justify-end">
+          <Button type="submit">Adicionar máquina</Button>
+        </div>
+      </form>
+    );
+  }
+
+  function FuncionarioForm({ onAdd }) {
+    const [form, setForm] = useState({ matricula: "", nome: "", cargo: "", setor: "" });
+    const submit = (e) => {
+      e.preventDefault();
+      if (!form.nome.trim()) return alert("Informe o nome do funcionário");
+      onAdd({ id: uid("fun"), ...form });
+      setForm({ matricula: "", nome: "", cargo: "", setor: "" });
+    };
+    return (
+      <form onSubmit={submit} className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Input label="Matrícula" value={form.matricula} onChange={(e) => setForm({ ...form, matricula: e.target.value })} />
+        <Input label="Nome" value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} />
+        <Input label="Cargo" value={form.cargo} onChange={(e) => setForm({ ...form, cargo: e.target.value })} />
+        <Input label="Setor" value={form.setor} onChange={(e) => setForm({ ...form, setor: e.target.value })} />
+        <div className="col-span-2 md:col-span-4 flex justify-end">
+          <Button type="submit">Adicionar funcionário</Button>
+        </div>
+      </form>
+    );
+  }
+
+  function MovForm({ onAdd }) {
+    const [form, setForm] = useState({
+      tipo: "saida",
+      produtoId: "",
+      quantidade: "1",
+      funcionarioId: "",
+      maquinaId: "",
+      atividade: "",
+      data: new Date().toISOString().slice(0, 16), // yyyy-MM-ddTHH:mm
+    });
+
+    const submit = (e) => {
+      e.preventDefault();
+      if (!form.produtoId) return alert("Selecione um produto");
+      const qtd = Number(form.quantidade || 0);
+      if (qtd <= 0) return alert("Quantidade inválida");
+
+      // Valida estoque para saída
+      if (form.tipo === "saida") {
+        const atual = estoquePorProduto[form.produtoId] ?? 0;
+        if (qtd > atual) return alert(`Estoque insuficiente. Atual: ${atual}`);
+      }
+
+      onAdd({ id: uid("mov"), ...form, quantidade: qtd, createdAt: new Date().toISOString() });
+
+      // Reset mantendo tipo
+      setForm((s) => ({ ...s, quantidade: "1", atividade: "", data: new Date().toISOString().slice(0, 16) }));
+    };
+
+    return (
+      <form onSubmit={submit} className="grid grid-cols-2 md:grid-cols-6 gap-3">
+        <Select label="Tipo" value={form.tipo} onChange={(e) => setForm({ ...form, tipo: e.target.value })}>
+          <option value="entrada">Entrada</option>
+          <option value="saida">Saída</option>
+        </Select>
+        <Select label="Produto" value={form.produtoId} onChange={(e) => setForm({ ...form, produtoId: e.target.value })}>
+          <option value="">Selecione</option>
+          {produtos.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.nome} {p.sku ? `(${p.sku})` : ""}
+            </option>
+          ))}
+        </Select>
+        <Input label="Quantidade" type="number" min={1} value={form.quantidade}
+               onChange={(e) => setForm({ ...form, quantidade: e.target.value })} />
+        <Select label="Funcionário" value={form.funcionarioId} onChange={(e) => setForm({ ...form, funcionarioId: e.target.value })}>
+          <option value="">(opcional)</option>
+          {funcionarios.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.nome} {f.matricula ? `(${f.matricula})` : ""}
+            </option>
+          ))}
+        </Select>
+        <Select label="Máquina" value={form.maquinaId} onChange={(e) => setForm({ ...form, maquinaId: e.target.value })}>
+          <option value="">(opcional)</option>
+          {maquinas.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.nome} {m.codigo ? `(${m.codigo})` : ""}
+            </option>
+          ))}
+        </Select>
+        <Input label="Atividade / OS" value={form.atividade} onChange={(e) => setForm({ ...form, atividade: e.target.value })} />
+        <Input label="Data/Hora" type="datetime-local" value={form.data} onChange={(e) => setForm({ ...form, data: e.target.value })} />
+        <div className="col-span-2 md:col-span-6 flex justify-end">
+          <Button type="submit">Registrar movimentação</Button>
+        </div>
+      </form>
+    );
+  }
+
+  // ----------------------------- Export / Import -----------------------------
+  const fileInputRef = useRef(null);
+
+  const handleExport = () => {
+    const payload = { produtos, maquinas, funcionarios, movimentacoes, exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `almox_export_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = (evt) => {
+    const file = evt.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = JSON.parse(String(e.target?.result || "{}"));
+        if (data.produtos) setProdutos(data.produtos);
+        if (data.maquinas) setMaquinas(data.maquinas);
+        if (data.funcionarios) setFuncionarios(data.funcionarios);
+        if (data.movimentacoes) setMovimentacoes(data.movimentacoes);
+        alert("Importação concluída.");
+      } catch (e) {
+        alert("Arquivo inválido.");
+      } finally {
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleReset = () => {
+    if (!confirm("Isso apagará todos os dados locais. Continuar?")) return;
+    setProdutos([]);
+    setMaquinas([]);
+    setFuncionarios([]);
+    setMovimentacoes([]);
+  };
+
+  // ----------------------------- Tabelas -----------------------------
+  function ProdutosTable() {
+    const [q, setQ] = useState("");
+    const filtered = useMemo(() => {
+      return produtos.filter((p) => {
+        const s = `${p.nome} ${p.sku} ${p.corredor} ${p.prateleira} ${p.nivel}`.toLowerCase();
+        return s.includes(q.toLowerCase());
+      });
+    }, [q, produtos]);
+
+    const remove = (id) => {
+      if (!confirm("Remover produto?")) return;
+      setProdutos((arr) => arr.filter((x) => x.id !== id));
+    };
+
+    return (
+      <Card
+        title="Produtos"
+        actions={
+          <div className="flex items-center gap-2">
+            <Input label="Pesquisar" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        }
+      >
+        {filtered.length === 0 ? (
+          <Empty title="Sem produtos" subtitle="Cadastre um novo produto acima." />
+        ) : (
+          <div className="overflow-auto">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="p-2 text-left">SKU</th>
+                  <th className="p-2 text-left">Produto</th>
+                  <th className="p-2 text-left">Un.</th>
+                  <th className="p-2 text-right">Estoque</th>
+                  <th className="p-2 text-left">Mín.</th>
+                  <th className="p-2 text-left">Localização</th>
+                  <th className="p-2 text-left">Obs.</th>
+                  <th className="p-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((p) => {
+                  const atual = estoquePorProduto[p.id] ?? 0;
+                  const min = Number(p.estoqueMinimo || 0);
+                  const abaixo = atual < min;
+                  return (
+                    <tr key={p.id} className="border-b last:border-0">
+                      <td className="p-2">{p.sku || "—"}</td>
+                      <td className="p-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-slate-800">{p.nome}</span>
+                          {abaixo && <Badge tone="red">Abaixo do mínimo</Badge>}
+                        </div>
+                      </td>
+                      <td className="p-2">{p.unidade}</td>
+                      <td className="p-2 text-right">{atual}</td>
+                      <td className="p-2">{min}</td>
+                      <td className="p-2">
+                        {p.corredor || p.prateleira || p.nivel ? (
+                          <div className="text-slate-600">
+                            <div>Corredor: {p.corredor || "—"}</div>
+                            <div>Prateleira: {p.prateleira || "—"}</div>
+                            <div>Nível: {p.nivel || "—"}</div>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="p-2">{p.obs || "—"}</td>
+                      <td className="p-2 text-right">
+                        <Button variant="ghost" onClick={() => remove(p.id)}>Remover</Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  function MaquinasTable() {
+    const [q, setQ] = useState("");
+    const filtered = useMemo(() => {
+      return maquinas.filter((m) => `${m.nome} ${m.codigo} ${m.setor}`.toLowerCase().includes(q.toLowerCase()));
+    }, [q, maquinas]);
+
+    const remove = (id) => {
+      if (!confirm("Remover máquina?")) return;
+      setMaquinas((arr) => arr.filter((x) => x.id !== id));
+    };
+
+    return (
+      <Card title="Máquinas" actions={<Input label="Pesquisar" value={q} onChange={(e) => setQ(e.target.value)} />}>
+        {filtered.length === 0 ? (
+          <Empty title="Sem máquinas" subtitle="Cadastre uma máquina acima." />
+        ) : (
+          <div className="overflow-auto">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="p-2 text-left">Código</th>
+                  <th className="p-2 text-left">Nome</th>
+                  <th className="p-2 text-left">Setor</th>
+                  <th className="p-2 text-left">Obs.</th>
+                  <th className="p-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((m) => (
+                  <tr key={m.id} className="border-b last:border-0">
+                    <td className="p-2">{m.codigo || "—"}</td>
+                    <td className="p-2 font-medium text-slate-800">{m.nome}</td>
+                    <td className="p-2">{m.setor || "—"}</td>
+                    <td className="p-2">{m.obs || "—"}</td>
+                    <td className="p-2 text-right">
+                      <Button variant="ghost" onClick={() => remove(m.id)}>Remover</Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  function FuncionariosTable() {
+    const [q, setQ] = useState("");
+    const filtered = useMemo(() => {
+      return funcionarios.filter((f) => `${f.nome} ${f.matricula} ${f.setor}`.toLowerCase().includes(q.toLowerCase()));
+    }, [q, funcionarios]);
+
+    const remove = (id) => {
+      if (!confirm("Remover funcionário?")) return;
+      setFuncionarios((arr) => arr.filter((x) => x.id !== id));
+    };
+
+    return (
+      <Card title="Funcionários" actions={<Input label="Pesquisar" value={q} onChange={(e) => setQ(e.target.value)} />}>
+        {filtered.length === 0 ? (
+          <Empty title="Sem funcionários" subtitle="Cadastre um funcionário acima." />
+        ) : (
+          <div className="overflow-auto">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="p-2 text-left">Matrícula</th>
+                  <th className="p-2 text-left">Nome</th>
+                  <th className="p-2 text-left">Cargo</th>
+                  <th className="p-2 text-left">Setor</th>
+                  <th className="p-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((f) => (
+                  <tr key={f.id} className="border-b last:border-0">
+                    <td className="p-2">{f.matricula || "—"}</td>
+                    <td className="p-2 font-medium text-slate-800">{f.nome}</td>
+                    <td className="p-2">{f.cargo || "—"}</td>
+                    <td className="p-2">{f.setor || "—"}</td>
+                    <td className="p-2 text-right">
+                      <Button variant="ghost" onClick={() => remove(f.id)}>Remover</Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  function MovTable() {
+    const [q, setQ] = useState("");
+    const [tipo, setTipo] = useState("todos");
+
+    const getProduto = (id) => produtos.find((p) => p.id === id);
+    const getFunc = (id) => funcionarios.find((f) => f.id === id);
+    const getMaq = (id) => maquinas.find((m) => m.id === id);
+
+    const filtered = useMemo(() => {
+      return movimentacoes
+        .filter((m) => (tipo === "todos" ? true : m.tipo === tipo))
+        .filter((m) => {
+          const p = getProduto(m.produtoId);
+          const f = getFunc(m.funcionarioId);
+          const ma = getMaq(m.maquinaId);
+          const s = `${m.atividade} ${p?.nome || ""} ${f?.nome || ""} ${ma?.nome || ""}`.toLowerCase();
+          return s.includes(q.toLowerCase());
+        })
+        .sort((a, b) => new Date(b.data) - new Date(a.data));
+    }, [movimentacoes, q, tipo]);
+
+    const remove = (id) => {
+      if (!confirm("Remover movimentação? (não ajusta estoque histórico)")) return;
+      setMovimentacoes((arr) => arr.filter((x) => x.id !== id));
+    };
+
+    return (
+      <Card
+        title="Histórico de Movimentações"
+        actions={
+          <div className="flex gap-2">
+            <Select label="Tipo" value={tipo} onChange={(e) => setTipo(e.target.value)}>
+              <option value="todos">Todos</option>
+              <option value="entrada">Entrada</option>
+              <option value="saida">Saída</option>
+            </Select>
+            <Input label="Buscar" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        }
+      >
+        {filtered.length === 0 ? (
+          <Empty title="Sem movimentações" subtitle="Lance as entradas/saídas acima." />
+        ) : (
+          <div className="overflow-auto">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="p-2 text-left">Data/Hora</th>
+                  <th className="p-2 text-left">Tipo</th>
+                  <th className="p-2 text-left">Produto</th>
+                  <th className="p-2 text-right">Qtd</th>
+                  <th className="p-2 text-left">Funcionário</th>
+                  <th className="p-2 text-left">Máquina</th>
+                  <th className="p-2 text-left">Atividade / OS</th>
+                  <th className="p-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((m) => {
+                  const p = getProduto(m.produtoId);
+                  const f = getFunc(m.funcionarioId);
+                  const ma = getMaq(m.maquinaId);
+                  return (
+                    <tr key={m.id} className="border-b last:border-0">
+                      <td className="p-2">{new Date(m.data).toLocaleString()}</td>
+                      <td className="p-2">
+                        <Badge tone={m.tipo === "entrada" ? "green" : "blue"}>{m.tipo}</Badge>
+                      </td>
+                      <td className="p-2">{p?.nome || "—"}</td>
+                      <td className="p-2 text-right">{m.quantidade}</td>
+                      <td className="p-2">{f?.nome || "—"}</td>
+                      <td className="p-2">{ma?.nome || "—"}</td>
+                      <td className="p-2">{m.atividade || "—"}</td>
+                      <td className="p-2 text-right">
+                        <Button variant="ghost" onClick={() => remove(m.id)}>Remover</Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    );
+  }
+
+  // ----------------------------- Layout -----------------------------
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="sticky top-0 z-10 bg-white/80 backdrop-blur border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-2xl bg-blue-600" />
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">Almoxarifado</h1>
+              <p className="text-xs text-slate-500">Cadastro • Localização • Movimentação • Salvamento Local</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>Importar JSON</Button>
+            <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImport} />
+            <Button variant="secondary" onClick={handleExport}>Exportar JSON</Button>
+            <Button variant="danger" onClick={handleReset}>Zerar dados</Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+        <Tabs
+          tabs={["Movimentações", "Produtos", "Máquinas", "Funcionários"]}
+          current={tab}
+          onChange={setTab}
+        />
+
+        {/* MOVIMENTAÇÕES */}
+        {tab === "Movimentações" && (
+          <div className="grid grid-cols-1 gap-6">
+            <Card title="Lançar Entrada/Saída">
+              <MovForm onAdd={(m) => setMovimentacoes((arr) => [m, ...arr])} />
+            </Card>
+            <MovTable />
+          </div>
+        )}
+
+        {/* PRODUTOS */}
+        {tab === "Produtos" && (
+          <div className="grid grid-cols-1 gap-6">
+            <Card title="Cadastro de Produtos">
+              <ProdutoForm onAdd={(p) => setProdutos((arr) => [p, ...arr])} />
+            </Card>
+            <ProdutosTable />
+          </div>
+        )}
+
+        {/* MÁQUINAS */}
+        {tab === "Máquinas" && (
+          <div className="grid grid-cols-1 gap-6">
+            <Card title="Cadastro de Máquinas">
+              <MaquinaForm onAdd={(m) => setMaquinas((arr) => [m, ...arr])} />
+            </Card>
+            <MaquinasTable />
+          </div>
+        )}
+
+        {/* FUNCIONÁRIOS */}
+        {tab === "Funcionários" && (
+          <div className="grid grid-cols-1 gap-6">
+            <Card title="Cadastro de Funcionários">
+              <FuncionarioForm onAdd={(f) => setFuncionarios((arr) => [f, ...arr])} />
+            </Card>
+            <FuncionariosTable />
+          </div>
+        )}
+      </main>
+
+      <footer className="max-w-6xl mx-auto px-4 pb-10 text-center text-xs text-slate-500">
+        Os dados são salvos apenas no seu navegador (localStorage). Para backup, use Exportar JSON.
+      </footer>
+    </div>
+  );
+}
